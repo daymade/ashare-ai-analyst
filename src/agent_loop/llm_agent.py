@@ -246,9 +246,8 @@ class AgentLoop:
             if turn == self._max_turns - 1:
                 result_blocks.append(
                     {
-                        "type": "tool_result",
-                        "tool_use_id": "system_deadline",
-                        "content": (
+                        "type": "text",
+                        "text": (
                             "[系统提醒] 下一轮是最后一轮。"
                             "必须用 submit_buy_signal / submit_sell_signal / "
                             "submit_hold_update 表达决策，或者直接给出文字结论。"

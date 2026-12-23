@@ -147,3 +147,124 @@ class TestOpenAIProvider:
         messages = [LLMMessage(role="user", content="Test")]
         result = provider.complete(messages)
         assert result.text == ""
+
+    def test_complete_with_tools_preserves_reasoning_content(self, mock_openai_sdk):
+        tc1 = MagicMock()
+        tc1.id = "call_1"
+        tc1.function.name = "fetch_quote"
+        tc1.function.arguments = '{"symbol": "600519"}'
+
+        tc2 = MagicMock()
+        tc2.id = "call_2"
+        tc2.function.name = "fetch_news"
+        tc2.function.arguments = '{"symbol": "600519"}'
+
+        msg = MagicMock()
+        msg.content = ""
+        msg.reasoning_content = "Need quote and news in parallel."
+        msg.tool_calls = [tc1, tc2]
+
+        choice = MagicMock(message=msg, finish_reason="tool_calls")
+        response = MagicMock(
+            choices=[choice],
+            usage=MagicMock(prompt_tokens=100, completion_tokens=80),
+        )
+        mock_openai_sdk.chat.completions.create.return_value = response
+
+        from src.llm.openai import OpenAIProvider, _build_openai_messages
+
+        provider = OpenAIProvider(api_key="sk-openai12345678")
+        res = provider.complete_with_tools(
+            [LLMMessage(role="user", content="Analyze 600519")],
+            tools=[],
+            model="deepseek-reasoner",
+        )
+
+        assert res.stop_reason == "tool_use"
+        assert [tc.id for tc in res.tool_calls] == ["call_1", "call_2"]
+        assert res.raw_assistant_content is not None
+
+        next_messages = _build_openai_messages(
+            [
+                LLMMessage(role="user", content="Analyze 600519"),
+                LLMMessage(role="assistant", content=res.raw_assistant_content),
+                LLMMessage(
+                    role="user",
+                    content=[
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "call_1",
+                            "content": '{"price": 1500}',
+                        },
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "call_2",
+                            "content": '{"news": []}',
+                        },
+                        {
+                            "type": "text",
+                            "text": "Final turn reminder",
+                        },
+                    ],
+                ),
+            ]
+        )
+
+        assert next_messages[1]["role"] == "assistant"
+        assert (
+            next_messages[1]["reasoning_content"] == "Need quote and news in parallel."
+        )
+        assert [tc["id"] for tc in next_messages[1]["tool_calls"]] == [
+            "call_1",
+            "call_2",
+        ]
+        tool_msgs = [m for m in next_messages if m["role"] == "tool"]
+        assert [m["tool_call_id"] for m in tool_msgs] == ["call_1", "call_2"]
+        assert next_messages[-1] == {"role": "user", "content": "Final turn reminder"}
+
+    def test_complete_with_tools_omits_reasoning_content_for_standard_openai(
+        self, mock_openai_sdk
+    ):
+        tc1 = MagicMock()
+        tc1.id = "call_std"
+        tc1.function.name = "fetch_quote"
+        tc1.function.arguments = '{"symbol": "000001"}'
+
+        msg = MagicMock()
+        msg.content = "Checking quote"
+        msg.reasoning_content = None
+        msg.tool_calls = [tc1]
+
+        choice = MagicMock(message=msg, finish_reason="tool_calls")
+        response = MagicMock(
+            choices=[choice],
+            usage=MagicMock(prompt_tokens=60, completion_tokens=20),
+        )
+        mock_openai_sdk.chat.completions.create.return_value = response
+
+        from src.llm.openai import OpenAIProvider, _build_openai_messages
+
+        provider = OpenAIProvider(api_key="sk-openai12345678")
+        res = provider.complete_with_tools(
+            [LLMMessage(role="user", content="Check 000001")],
+            tools=[],
+        )
+
+        assert res.raw_assistant_content is None
+        built = _build_openai_messages(
+            [
+                LLMMessage(
+                    role="assistant",
+                    content=[
+                        {"type": "text", "text": "Checking quote"},
+                        {
+                            "type": "tool_use",
+                            "id": "call_std",
+                            "name": "fetch_quote",
+                            "input": {"symbol": "000001"},
+                        },
+                    ],
+                )
+            ]
+        )
+        assert "reasoning_content" not in built[0]

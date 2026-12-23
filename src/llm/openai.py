@@ -191,6 +191,12 @@ class OpenAIProvider(BaseLLMProvider):
 
             choice = response.choices[0]
             text = choice.message.content
+            raw_reasoning = getattr(choice.message, "reasoning_content", None)
+            reasoning_content = (
+                raw_reasoning
+                if isinstance(raw_reasoning, str) and raw_reasoning
+                else None
+            )
             tool_calls: list[ToolCall] = []
 
             if choice.message.tool_calls:
@@ -206,6 +212,27 @@ class OpenAIProvider(BaseLLMProvider):
                             input=args,
                         )
                     )
+
+            raw_assistant_content: list[dict[str, Any]] | None = None
+            if reasoning_content:
+                raw_blocks: list[dict[str, Any]] = [
+                    {
+                        "type": "reasoning_content",
+                        "reasoning_content": reasoning_content,
+                    }
+                ]
+                if text:
+                    raw_blocks.append({"type": "text", "text": text})
+                for tc in tool_calls:
+                    raw_blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": tc.id,
+                            "name": tc.name,
+                            "input": tc.input,
+                        }
+                    )
+                raw_assistant_content = raw_blocks
 
             stop_reason = (
                 "tool_use" if choice.finish_reason == "tool_calls" else "end_turn"
@@ -225,6 +252,7 @@ class OpenAIProvider(BaseLLMProvider):
                 output_tokens=output_tokens,
                 latency_ms=latency,
                 cost_usd=cost,
+                raw_assistant_content=raw_assistant_content,
             )
 
         return self._call_with_retry(_do_call, max_attempts=self._max_retries)
@@ -264,12 +292,22 @@ def _build_openai_messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
             # Multi-turn tool calling: convert Anthropic blocks → OpenAI format
             if msg.role == "assistant":
                 text_parts = []
+                reasoning_parts = []
                 tool_calls = []
                 for block in msg.content:
                     if isinstance(block, dict):
-                        if block.get("type") == "text":
+                        block_type = block.get("type")
+                        if block_type == "text":
                             text_parts.append(block.get("text", ""))
-                        elif block.get("type") == "tool_use":
+                        elif block_type in ("reasoning_content", "thinking"):
+                            thought = (
+                                block.get("reasoning_content")
+                                or block.get("thinking")
+                                or ""
+                            )
+                            if thought:
+                                reasoning_parts.append(thought)
+                        elif block_type == "tool_use":
                             tool_calls.append(
                                 {
                                     "id": block.get("id", ""),
@@ -286,6 +324,8 @@ def _build_openai_messages(messages: list[LLMMessage]) -> list[dict[str, Any]]:
                     "role": "assistant",
                     "content": "\n".join(text_parts) if text_parts else None,
                 }
+                if reasoning_parts:
+                    entry["reasoning_content"] = "\n".join(reasoning_parts)
                 if tool_calls:
                     entry["tool_calls"] = tool_calls
                 result.append(entry)
