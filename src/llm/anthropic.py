@@ -171,7 +171,17 @@ class AnthropicProvider(BaseLLMProvider):
                 system_content = msg.content if isinstance(msg.content, str) else ""
             else:
                 # Content can be string (text) or list (tool_use / tool_result blocks)
-                conversation.append({"role": msg.role, "content": msg.content})
+                content = msg.content
+                if isinstance(content, list):
+                    content = [
+                        block
+                        for block in content
+                        if not (
+                            isinstance(block, dict)
+                            and block.get("type") == "reasoning_content"
+                        )
+                    ]
+                conversation.append({"role": msg.role, "content": content})
 
         def _do_call() -> LLMToolResponse:
             start = time.perf_counter()

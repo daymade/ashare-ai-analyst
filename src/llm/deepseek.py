@@ -25,7 +25,28 @@ _DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 _DEEPSEEK_COSTS: dict[str, dict[str, float]] = {
     "deepseek-chat": {"input": 0.00028, "output": 0.00042},
     "deepseek-reasoner": {"input": 0.00028, "output": 0.00042},
+    "deepseek-flash": {"input": 0.00028, "output": 0.00042},
 }
+
+_DEEPSEEK_MAX_OUTPUT_TOKENS: dict[str, int] = {
+    "deepseek-chat": 8192,
+    "deepseek-reasoner": 65536,
+    "deepseek-flash": 65536,
+}
+_DEFAULT_MAX_OUTPUT_TOKENS = 65536
+_THINKING_MODEL_PREFIXES = ("deepseek-reasoner", "deepseek-flash")
+
+
+def _clamp_max_tokens(model: str, max_tokens: int) -> int:
+    """Apply per-model min/max output token limits for DeepSeek models."""
+    if any(
+        model == prefix or model.startswith(f"{prefix}-")
+        for prefix in _THINKING_MODEL_PREFIXES
+    ):
+        if max_tokens < 4096:
+            max_tokens = 4096
+    limit = _DEEPSEEK_MAX_OUTPUT_TOKENS.get(model, _DEFAULT_MAX_OUTPUT_TOKENS)
+    return min(max(max_tokens, 1), limit)
 
 
 class DeepSeekProvider(OpenAIProvider):
@@ -72,17 +93,13 @@ class DeepSeekProvider(OpenAIProvider):
         temperature: float = 0.3,
         **kwargs: Any,
     ) -> LLMResponse:
-        """Override to enforce min max_tokens for deepseek-reasoner.
+        """Override to enforce per-model min/max token bounds.
 
-        Thinking mode consumes output tokens for reasoning. If
-        max_tokens is too small, all tokens go to thinking and the
-        visible output is empty.
+        Thinking models consume output tokens for reasoning, so they enforce a
+        minimum budget while allowing higher output ceilings than deepseek-chat.
         """
         model = model or self._default_model
-        if model == "deepseek-reasoner" and max_tokens < 4096:
-            max_tokens = 4096
-        # DeepSeek API hard limit: max_tokens ∈ [1, 8192]
-        max_tokens = min(max_tokens, 8192)
+        max_tokens = _clamp_max_tokens(model, max_tokens)
         return super().complete(
             messages,
             model=model,
@@ -99,12 +116,9 @@ class DeepSeekProvider(OpenAIProvider):
         max_tokens: int = 4096,
         temperature: float = 0.3,
     ) -> LLMToolResponse:
-        """Override to enforce min max_tokens for deepseek-reasoner."""
+        """Override to enforce per-model min/max token bounds."""
         model = model or self._default_model
-        if model == "deepseek-reasoner" and max_tokens < 4096:
-            max_tokens = 4096
-        # DeepSeek API hard limit: max_tokens ∈ [1, 8192]
-        max_tokens = min(max_tokens, 8192)
+        max_tokens = _clamp_max_tokens(model, max_tokens)
         return super().complete_with_tools(
             messages,
             tools,
